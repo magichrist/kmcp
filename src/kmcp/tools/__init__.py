@@ -89,6 +89,76 @@ from kmcp.tools.zap import ZapTool
 from kmcp.tools.zighound import ZighoundTool
 from kmcp.tools.zizmor import ZizmorTool
 
+# ── Context budget: tool surface tiers ─────────────────────────────────────
+# Every MCP tool definition is sent to the agent on every request. Exposing
+# fewer tools is the only way to reduce that fixed cost. `ALL_TOOLS` remains
+# the canonical inventory used internally (registry, playbooks, Studio); the
+# tiers below only control which tools are advertised over MCP.
+CORE_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "kmcp_help",
+        "tool_catalog",
+        "generic_command",
+        "nmap",
+        "hydra",
+        "parallel_execute",
+        "assessment_run",
+        "batch_run",
+        "findings_query",
+        "evidence_get",
+        "vault_query",
+        "vault_write",
+        "report_generate",
+        "job_control",
+        "playbook_run",
+        "playbook_list",
+        "playbook_catalog",
+        "playbook_result",
+        "playbook_recon",
+        "playbook_engine",
+        "playbook_status",
+    }
+)
+
+# Authoring/admin + duplicate legacy entry points. Available via REST/CLI and
+# in `all`, but not advertised to agents by default.
+EXTRA_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "playbook_create",
+        "playbook_validate",
+        "playbook_publish",
+        "playbook_webapp",
+        "playbook_ad",
+        "template_list",
+        "template_run",
+        "vault_read",
+        "vault_list",
+        "vault_delete",
+        "vault_stats",
+        "finding_transition",
+        "assessment_diff",
+        "coverage_summary",
+        "asset_graph",
+        "parallel_status",
+    }
+)
+
+
+def select_tools(surface: str) -> list:
+    """Return the tool instances exposed for a surface tier.
+
+    ``core`` is a small agent-facing set; ``standard`` is the full inventory
+    minus authoring/admin extras; ``all`` is everything. Unknown values fail
+    closed to ``core`` so a typo cannot silently widen the context surface.
+    """
+    surface = (surface or "core").strip().lower()
+    if surface == "all":
+        return list(ALL_TOOLS)
+    if surface == "standard":
+        return [t for t in ALL_TOOLS if t.name not in EXTRA_TOOL_NAMES]
+    return [t for t in ALL_TOOLS if t.name in CORE_TOOL_NAMES]
+
+
 # Ordered list of tool instances (full inventory)
 ALL_TOOLS = [
     KmcpHelpTool(),

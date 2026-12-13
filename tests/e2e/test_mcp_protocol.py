@@ -24,20 +24,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _expected_mcp_tool_count() -> int:
-    """Compute the expected MCP tool count from the live tool inventory.
+    """Expected advertised MCP tools for the configured surface tier.
 
-    Server-side registered tools =
-      len(ALL_TOOLS) + len(declared aliases, exposed as real MCP tools)
-      + health_check + force_cleanup.
-    Computed dynamically so adding a tool/alias never desyncs this test.
+    Aliases resolve internally but are deliberately not advertised as
+    separate MCP tool definitions (context budget). Computed dynamically so
+    changing the surface tier never desyncs this test.
     """
-    from kmcp.tools import ALL_TOOLS
+    from kmcp.config import config
+    from kmcp.tools import select_tools
 
-    return (
-        len(ALL_TOOLS)
-        + sum(len(tool.aliases) for tool in ALL_TOOLS)
-        + 2  # health_check + force_cleanup (registered in server.py)
-    )
+    return len(select_tools(config.tool_surface)) + 2  # health_check + force_cleanup
 
 
 def _free_port() -> int:

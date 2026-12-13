@@ -59,7 +59,8 @@ class TestToolsResource:
         assert "nmap" in names and "hydra" in names
         for t in data["tools"]:
             assert t["description"]
-            assert "type" in t["schema"]
+            # Index only — full schema is fetched on demand via kali://tool/{name}.
+            assert t["uri"].endswith(f"/tool/{t['name']}")
 
 
 class TestArtifacts:

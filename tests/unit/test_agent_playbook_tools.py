@@ -355,7 +355,7 @@ class TestToolCatalogProfileFiltering:
     def test_no_profile_context_full_default_catalog(self, patch_db):
         from kmcp.tools.agent_interface import AGENT_MODE_TOOLS
 
-        resp = _payload_text(_run(self._catalog().execute({"mode": "agent"})))
+        resp = _payload_text(_run(self._catalog().execute({"mode": "agent", "limit": 100})))
         tools = resp["tools"] if "tools" in resp else resp.get("catalog", [])
         names = {t["name"] for t in tools}
         assert names == set(AGENT_MODE_TOOLS)

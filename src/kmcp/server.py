@@ -40,7 +40,7 @@ from kmcp.resources import register_resources
 from kmcp.scope import check_scope
 
 # Import all tools (triggers registration)
-from kmcp.tools import ALL_TOOLS
+from kmcp.tools import ALL_TOOLS, select_tools
 from kmcp.tools.persist import extract_target
 from kmcp.utils.vault import ensure_vault_dirs
 
@@ -242,9 +242,43 @@ register_resources(mcp, health=health)
 register_prompts(mcp)
 
 
-# Register all tools with safe_execute wrapper
+def _short_description(text: str, limit: int = 140) -> str:
+    """One-line description for the MCP tool list.
+
+    Full descriptions stay available in the tool implementation and via the
+    ``kali://tool/{name}`` resource; sending 500–1100 chars per tool on every
+    request is pure context overhead.
+    """
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0]
+    return cut.rstrip(",.;:") + "…"
+
+
+_raw_emit_log = emit_log
+
+
+def _emit(ctx, level: str, message: str) -> None:
+    """Emit an MCP log notification only when verbose notifications are on."""
+    if config.verbose_notifications:
+        _raw_emit_log(ctx, level, message)
+
+
+# Register the full inventory internally (registry/playbooks/Studio need every
+# tool), but advertise only the configured surface tier over MCP.
+_EXPOSED = {t.name for t in select_tools(config.tool_surface)}
+logger.info(
+    "MCP tool surface: %s (%d of %d tools advertised)",
+    config.tool_surface,
+    len(_EXPOSED),
+    len(ALL_TOOLS),
+)
+
 for tool_instance in ALL_TOOLS:
     registry.register(tool_instance)
+    if tool_instance.name not in _EXPOSED:
+        continue
 
     def _make_handler(t):
         schema = t.input_schema()
@@ -334,14 +368,14 @@ for tool_instance in ALL_TOOLS:
                 if agent_context.bound_profile_invalid():
                     health.record_error()
                     bound = getattr(config, "agent_profile_id", "")
-                    emit_log(ctx, "warning", f"Invalid bound agent profile ({request_id})")
+                    _emit(ctx, "warning", f"Invalid bound agent profile ({request_id})")
                     return agent_context.forbidden_profile_payload(str(bound))
 
                 if profile_ctx:
                     profile_token = agent_context.set_current_profile(profile_ctx)
                     if not agent_context.can_call_tool(profile_ctx, t.name):
                         health.record_error()
-                        emit_log(
+                        _emit(
                             ctx,
                             "warning",
                             f"Forbidden {t.name} for profile {profile_ctx} ({request_id})",
@@ -355,7 +389,7 @@ for tool_instance in ALL_TOOLS:
                 definition = registry.get_definition(t.name)
                 if definition is not None and definition.visibility != "agent_callable":
                     health.record_error()
-                    emit_log(
+                    _emit(
                         ctx,
                         "warning",
                         f"Tool {t.name} has visibility {definition.visibility} ({request_id})",
@@ -382,7 +416,7 @@ for tool_instance in ALL_TOOLS:
                     check_scope(target, tool_name)
                 except ValueError as exc:
                     health.record_error()
-                    emit_log(
+                    _emit(
                         ctx,
                         "warning",
                         f"Scope violation {tool_name} ({request_id}): {exc}",
@@ -408,7 +442,7 @@ for tool_instance in ALL_TOOLS:
 
                 token = set_progress_cb(progress)
                 try:
-                    emit_log(ctx, "info", f"Starting {t.name} ({request_id})")
+                    _emit(ctx, "info", f"Starting {t.name} ({request_id})")
                     # Coerce string values to correct types based on schema
                     for pname, prop in properties.items():
                         if pname in kwargs and kwargs[pname] is not None:
@@ -444,7 +478,7 @@ for tool_instance in ALL_TOOLS:
                         list(kwargs.keys()),
                     )
                     result = await t.safe_execute(kwargs)
-                    emit_log(ctx, "info", f"Completed {t.name} ({request_id})")
+                    _emit(ctx, "info", f"Completed {t.name} ({request_id})")
                     if t.name == "file_write":
                         notify_resource_updated(ctx, "kali://artifacts")
                     if isinstance(result, dict) and "content" in result:
@@ -454,12 +488,12 @@ for tool_instance in ALL_TOOLS:
                     return json.dumps(result, indent=2)
                 except asyncio.CancelledError:
                     logger.warning("request=%s tool=%s cancelled", request_id, t.name)
-                    emit_log(ctx, "warning", f"Cancelled {t.name} ({request_id})")
+                    _emit(ctx, "warning", f"Cancelled {t.name} ({request_id})")
                     return json.dumps({"error": "Request cancelled"})
                 except Exception:
                     health.record_error()
                     logger.exception("request=%s catastrophic error in tool %s", request_id, t.name)
-                    emit_log(ctx, "error", f"Failed {t.name} ({request_id})")
+                    _emit(ctx, "error", f"Failed {t.name} ({request_id})")
                     return json.dumps({"error": "Tool execution failed"}, indent=2)
                 finally:
                     reset_assessment_context(ctx_tokens)
@@ -469,17 +503,18 @@ for tool_instance in ALL_TOOLS:
                     agent_context.reset_current_profile(profile_token)
 
         handler.__name__ = t.name
-        handler.__doc__ = t.description
+        handler.__doc__ = _short_description(t.description)
         handler.__signature__ = sig
         return handler
 
     tool_fn = _make_handler(tool_instance)
 
+    short_desc = _short_description(tool_instance.description)
     fm = func_metadata(tool_fn)
     mcp_tool = MCPTool(
         fn=tool_fn,
         name=tool_instance.name,
-        description=tool_instance.description,
+        description=short_desc,
         parameters=tool_instance.input_schema(),
         fn_metadata=fm,
         is_async=True,
@@ -487,25 +522,10 @@ for tool_instance in ALL_TOOLS:
     )
     mcp._tool_manager._tools[tool_instance.name] = mcp_tool
 
-    # ── Alias registration: make common agent name-guesses resolve ──
-    # Each alias is a real MCP tool (same schema/handler) so clients that
-    # only see listed tool names accept the call; registry.resolve_name()
-    # also resolves aliases for catalog/batch paths.
+    # Aliases resolve internally (catalog/batch/playbooks) but are NOT
+    # advertised as separate MCP tools — duplicating schemas costs context.
     for alias in tool_instance.aliases:
-        if not registry.register_alias(alias, tool_instance.name):
-            continue
-        alias_fn = _make_handler(tool_instance)
-        alias_fn.__name__ = alias
-        alias_fm = func_metadata(alias_fn)
-        mcp._tool_manager._tools[alias] = MCPTool(
-            fn=alias_fn,
-            name=alias,
-            description=f"(alias for {tool_instance.name}) {tool_instance.description}",
-            parameters=tool_instance.input_schema(),
-            fn_metadata=alias_fm,
-            is_async=True,
-            context_kwarg="ctx",
-        )
+        registry.register_alias(alias, tool_instance.name)
 
 
 # ── Health Check Tool ───────────────────────────────────────────

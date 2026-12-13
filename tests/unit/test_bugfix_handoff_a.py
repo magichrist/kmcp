@@ -343,11 +343,11 @@ async def test_f12_expert_lists_full_registry_agent_mode_stays_filtered(monkeypa
     monkeypatch.setattr(registry, "get_definition", lambda name: None)
     monkeypatch.setattr(ai.agent_context, "get_current_profile", lambda: None)
 
-    expert = _payload(await ToolCatalogTool().execute({"mode": "expert"}))
+    expert = _payload(await ToolCatalogTool().execute({"mode": "expert", "limit": 100}))
     assert expert["total"] == len(names)
     assert {t["name"] for t in expert["tools"]} == set(names)
 
-    agent = _payload(await ToolCatalogTool().execute({"mode": "agent"}))
+    agent = _payload(await ToolCatalogTool().execute({"mode": "agent", "limit": 100}))
     agent_names = {t["name"] for t in agent["tools"]}
     assert agent_names == set(names) & AGENT_MODE_TOOLS
     assert "nmap" in agent_names

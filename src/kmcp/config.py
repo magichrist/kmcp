@@ -49,6 +49,20 @@ class Config:
     default_timeout: int = field(default_factory=lambda: _int_env("MCP_DEFAULT_TIMEOUT", 300))
     max_timeout: int = field(default_factory=lambda: _int_env("MCP_MAX_TIMEOUT", 3600))
     max_concurrent: int = field(default_factory=lambda: _int_env("MCP_MAX_CONCURRENT", 10))
+    # Context budget: cap stdout/stderr returned to the agent. Full output is
+    # written to an artifact file and referenced in the result when truncated.
+    max_output_bytes: int = field(default_factory=lambda: _int_env("MCP_MAX_OUTPUT_BYTES", 16384))
+    output_artifacts: bool = field(
+        default_factory=lambda: _bool_env("MCP_OUTPUT_ARTIFACTS", True)
+    )
+    # Standing tool surface exposed over MCP: core | standard | all.
+    tool_surface: str = field(
+        default_factory=lambda: os.getenv("MCP_TOOL_SURFACE", "core").strip().lower()
+    )
+    # Per-call log/progress notifications are conversation turns. Off by default.
+    verbose_notifications: bool = field(
+        default_factory=lambda: _bool_env("MCP_VERBOSE_NOTIFICATIONS", False)
+    )
 
     # Paths
     log_dir: Path = field(default_factory=lambda: Path(os.getenv("MCP_LOG_DIR", "logs")))

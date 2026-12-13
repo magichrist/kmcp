@@ -119,6 +119,11 @@ class ParallelExecuteTool(BaseTool):
                     "description": "Max concurrent sub-tools (default 4)",
                     "default": 4,
                 },
+                "include_raw": {
+                    "type": "boolean",
+                    "description": "Return full sub-tool output instead of compact summaries",
+                    "default": False,
+                },
             },
             "required": ["target", "tools"],
         }
@@ -175,6 +180,30 @@ class ParallelExecuteTool(BaseTool):
 
         results = await asyncio.gather(*(run_one(ts) for ts in tool_specs))
         aggregate = aggregate_results(list(results), target=target)
+
+        include_raw = bool(arguments.get("include_raw", False))
+        if not include_raw:
+            # Default: one compact record per sub-tool. Full output is still
+            # available on demand via parallel_status / include_raw=true.
+            compact: list[dict[str, Any]] = []
+            for res in results:
+                if not isinstance(res, dict):
+                    compact.append({"result": str(res)[:200]})
+                    continue
+                texts = res.get("content") or []
+                text = texts[0].get("text", "") if texts and isinstance(texts[0], dict) else ""
+                try:
+                    parsed = json.loads(text) if isinstance(text, str) else {}
+                except (TypeError, json.JSONDecodeError):
+                    parsed = {}
+                compact.append(
+                    {
+                        "tool": res.get("tool") or parsed.get("tool") or "unknown",
+                        "success": parsed.get("success", not bool(res.get("isError"))),
+                        "summary": str(parsed.get("stdout") or parsed.get("error") or "")[:200],
+                    }
+                )
+            results = compact
 
         job["status"] = "completed"
         job["finished_at"] = utc_now_iso()

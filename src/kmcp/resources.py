@@ -28,6 +28,10 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "name": "kali_artifact",
         "description": "Read a generated artifact from the artifact directory",
     },
+    "kali://tool/{name}": {
+        "name": "kali_tool",
+        "description": "Full definition (description + JSON schema) for one tool; fetch on demand",
+    },
 }
 
 
@@ -47,24 +51,54 @@ def _config_resource() -> str:
         "debug": config.debug,
         "rate_limit_per_minute": config.rate_limit_per_minute,
         "auth_enabled": bool(config.api_token),
+        "tool_surface": config.tool_surface,
+        "max_output_bytes": config.max_output_bytes,
+        "verbose_notifications": config.verbose_notifications,
     }
     return json.dumps(cfg, indent=2)
 
 
 def _tools_resource() -> str:
-    """Registered tool inventory as JSON."""
+    """Tool inventory *index* — names and one-liners only.
+
+    Full descriptions/schemas are fetched on demand via ``kali://tool/{name}``.
+    Dumping every schema into a resource costs thousands of tokens per read
+    and duplicates the data already sent in the tool list.
+    """
     from kmcp.registry import registry
 
     tools = []
     for tool in registry.list_all():
+        one_line = " ".join((tool.description or "").split())
+        if len(one_line) > 140:
+            one_line = one_line[:140].rsplit(" ", 1)[0] + "…"
         tools.append(
             {
                 "name": tool.name,
-                "description": tool.description,
-                "schema": tool.input_schema(),
+                "description": one_line,
+                "uri": f"{RESOURCE_NAMESPACE}://tool/{tool.name}",
             }
         )
     return json.dumps({"count": len(tools), "tools": tools}, indent=2)
+
+
+def _tool_resource(name: str) -> str:
+    """Full definition of a single tool, fetched only when needed."""
+    from kmcp.registry import registry
+
+    canonical = registry.resolve_name(name) or name
+    tool = registry.get(canonical)
+    if tool is None:
+        return json.dumps({"error": f"unknown tool: {name}"}, indent=2)
+    return json.dumps(
+        {
+            "name": tool.name,
+            "description": tool.description,
+            "schema": tool.input_schema(),
+            "aliases": list(tool.aliases),
+        },
+        indent=2,
+    )
 
 
 def _make_health_resource(health):
@@ -76,7 +110,7 @@ def _make_health_resource(health):
     return _read
 
 
-def _tail_file(path: Path, max_lines: int = 2000) -> str:
+def _tail_file(path: Path, max_lines: int = 50) -> str:
     """Return the tail of a JSON-lines log file as pretty JSON."""
     if not path.exists():
         return json.dumps({"error": f"no log file at {path}"}, indent=2)
@@ -209,9 +243,16 @@ def register_resources(mcp, health=None) -> None:
     mcp.resource(
         f"{RESOURCE_NAMESPACE}://tools",
         name="kali_tools",
-        description="Registered tool inventory with schemas",
+        description="Tool inventory index (names + one-liners); fetch kali://tool/{name} for detail",
         mime_type="application/json",
     )(_tools_resource)
+
+    mcp.resource(
+        f"{RESOURCE_NAMESPACE}://tool/{{name}}",
+        name="kali_tool",
+        description="Full description and JSON schema for one tool",
+        mime_type="application/json",
+    )(_tool_resource)
 
     mcp.resource(
         f"{RESOURCE_NAMESPACE}://health",
@@ -271,6 +312,6 @@ def register_resources(mcp, health=None) -> None:
 
     logger.info(
         "Registered %d resources + %d templates",
-        10,
+        11,
         len(TEMPLATES),
     )

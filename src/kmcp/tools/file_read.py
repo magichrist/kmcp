@@ -49,8 +49,8 @@ class FileReadTool(BaseTool):
                 },
                 "max_bytes": {
                     "type": "integer",
-                    "description": "Maximum bytes to read (default 1MB). Large files are truncated.",
-                    "default": 1048576,
+                    "description": "Maximum bytes to read (default 16KB). Use offset to page larger files.",
+                    "default": 16384,
                 },
                 "offset": {
                     "type": "integer",
@@ -85,7 +85,7 @@ class FileReadTool(BaseTool):
             return error_response(ToolError(error="Validation error", details=str(e)))
 
         path = arguments["path"]
-        max_bytes = arguments.get("max_bytes", 1048576)
+        max_bytes = arguments.get("max_bytes", 16384)
         offset = arguments.get("offset", 0)
 
         if not os.path.isfile(path):

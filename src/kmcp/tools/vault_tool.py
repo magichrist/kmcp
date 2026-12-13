@@ -200,10 +200,10 @@ class VaultReadTool(BaseTool):
                 "max_bytes": {
                     "type": "integer",
                     "description": "Maximum bytes of content to return "
-                    "(default 1MB). Oversized rows are truncated — the "
+                    "(default 16KB). Oversized rows are truncated — the "
                     "response carries 'truncated': true, 'total_bytes', and "
                     "the mirror 'path' for paging via file_read.",
-                    "default": 1048576,
+                    "default": 16384,
                 },
             },
             "required": ["category", "name"],
@@ -230,7 +230,7 @@ class VaultReadTool(BaseTool):
                 "use vault_query to discover names",
             )
 
-        max_bytes = arguments.get("max_bytes", 1048576)
+        max_bytes = arguments.get("max_bytes", 16384)
         total = len(raw.encode("utf-8"))
         if total > max_bytes:
             # Oversized row — return a truncated view + paging pointers
@@ -314,8 +314,8 @@ class VaultQueryTool(BaseTool):
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max rows to return (default 100)",
-                    "default": 100,
+                    "description": "Max rows to return (default 20)",
+                    "default": 20,
                 },
             },
         }
@@ -335,7 +335,7 @@ class VaultQueryTool(BaseTool):
                 target=arguments.get("target"),
                 tool=arguments.get("tool"),
                 search=arguments.get("search"),
-                limit=arguments.get("limit", 100),
+                limit=arguments.get("limit", 20),
             )
         except Exception as e:  # noqa: BLE001
             return _error(self.name, "Vault query failed", str(e))

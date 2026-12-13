@@ -103,6 +103,17 @@ MCP_SERVER_VERSION=1.0.0
 MCP_DEFAULT_TIMEOUT=300
 MCP_MAX_TIMEOUT=3600
 MCP_MAX_CONCURRENT=10
+
+# ── Agent context budget ──────────────────────────────────────────────────
+# Tools advertised over MCP: core | standard | all (all tools stay registered
+# internally for playbooks, registry and Studio).
+MCP_TOOL_SURFACE=core
+# Max stdout/stderr bytes returned per call; full output goes to
+# artifacts/outputs and is referenced when truncated. 0 = unlimited.
+MCP_MAX_OUTPUT_BYTES=16384
+MCP_OUTPUT_ARTIFACTS=true
+MCP_VERBOSE_NOTIFICATIONS=false
+
 MCP_LOG_DIR=logs
 MCP_ARTIFACT_DIR=artifacts
 MCP_ENCODING=utf-8
@@ -1060,6 +1071,47 @@ def cmd_execution_cancel(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_context_report(args: argparse.Namespace) -> int:
+    """Report the agent context cost of the advertised MCP tool surface."""
+    import json
+
+    from kmcp.config import config
+    from kmcp.tools import ALL_TOOLS, select_tools
+
+    def _short(text: str, limit: int = 140) -> str:
+        text = " ".join((text or "").split())
+        if len(text) <= limit:
+            return text
+        return text[:limit].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+
+    tools = select_tools(config.tool_surface)
+    rows: list[tuple[int, str, int]] = []
+    for tool in tools:
+        schema = len(json.dumps(tool.input_schema(), separators=(",", ":")))
+        desc = len(_short(tool.description))
+        rows.append((schema + desc, tool.name, schema))
+
+    print(f"Tool surface: {config.tool_surface}")
+    print(f"Advertised tools: {len(tools)} of {len(ALL_TOOLS)}")
+    print("Aliases advertised: 0 (internal resolution only)")
+    print(f"Max output per stream: {config.max_output_bytes} bytes")
+    print(
+        "Verbose notifications: "
+        f"{'on' if config.verbose_notifications else 'off'} | "
+        f"output artifacts: {'on' if config.output_artifacts else 'off'}"
+    )
+    print()
+    print(f"{'tool':28s} {'schema(B)':>10s} {'~tokens':>9s}")
+    print("-" * 50)
+    for tokens, name, schema in sorted(rows, reverse=True):
+        print(f"{name:28s} {schema:10d} {tokens // 4:9d}")
+    total = sum(r[0] for r in rows) // 4
+    print("-" * 50)
+    print(f"Estimated standing tool-definition cost: ~{total:,} tokens")
+    print("Change with MCP_TOOL_SURFACE=core|standard|all")
+    return 0
+
+
 # ── parser ───────────────────────────────────────────────────────────────
 
 
@@ -1253,6 +1305,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print the URL instead of opening a browser",
     )
     p_studio.set_defaults(func=cmd_studio)
+
+    # ── context budget report ─────────────────────────────────────
+    p_ctx = sub.add_parser(
+        "context-report",
+        help="Report the estimated agent-context cost of the advertised MCP tools",
+    )
+    p_ctx.set_defaults(func=cmd_context_report)
 
     return parser
 

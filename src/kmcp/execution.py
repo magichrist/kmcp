@@ -12,6 +12,7 @@ import asyncio
 import contextvars
 import gc
 import inspect
+import json
 import logging
 import os
 import threading
@@ -28,7 +29,63 @@ from kmcp.utils.process import kill_process_tree
 
 logger = logging.getLogger("kmcp.execution")
 
-MAX_OUTPUT = 100_000  # 100KB per stream
+# Context budget: only a small prefix of each stream is returned to the agent.
+# Full output is written to an artifact file and referenced when truncated.
+MAX_OUTPUT = config.max_output_bytes
+
+
+def _cap_output(
+    req_id: str,
+    tool: str,
+    command: str,
+    stdout: str,
+    stderr: str,
+) -> tuple[str, str, bool, bool, str | None]:
+    """Return agent-sized streams plus truncation metadata.
+
+    When either stream exceeds ``MAX_OUTPUT``, the complete output is written
+    under ``artifact_dir/outputs`` and the returned strings are prefixes only.
+    ``MAX_OUTPUT <= 0`` disables truncation (explicit unlimited mode).
+    """
+    limit = MAX_OUTPUT
+    if limit <= 0:
+        return stdout, stderr, False, False, None
+    out_truncated = len(stdout) > limit
+    err_truncated = len(stderr) > limit
+    if not (out_truncated or err_truncated):
+        return stdout, stderr, False, False, None
+
+    artifact_path: str | None = None
+    if config.output_artifacts:
+        try:
+            from pathlib import Path
+
+            out_dir = Path(config.artifact_dir) / "outputs"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            safe_tool = "".join(c if c.isalnum() or c in "-_" else "_" for c in tool)[:60]
+            path = out_dir / f"{req_id}_{safe_tool}.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "tool": tool,
+                        "command": command,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            artifact_path = str(path)
+        except Exception:  # artifact write must never break execution
+            logger.debug("failed to persist full output artifact for %s", req_id, exc_info=True)
+    return (
+        stdout[:limit],
+        stderr[:limit],
+        out_truncated,
+        err_truncated,
+        artifact_path,
+    )
 
 # Per-request progress callback, set by the MCP handler so tool executions
 # report progress without each tool needing to thread the callback through.
@@ -341,11 +398,12 @@ class ExecutionEngine:
                         if progress_cb is not None:
 
                             async def _heartbeat():
+                                # Three milestones instead of nineteen: each
+                                # progress event is a conversation turn.
                                 try:
-                                    interval = max(min(effective_timeout / 20.0, 5.0), 0.25)
-                                    for step in range(1, 20):
-                                        await asyncio.sleep(interval)
-                                        await _call_progress(progress_cb, min(step * 5, 95), 100)
+                                    for progress_pct in (25, 50, 75):
+                                        await asyncio.sleep(max(effective_timeout / 4.0, 0.25))
+                                        await _call_progress(progress_cb, progress_pct, 100)
                                 except Exception:  # noqa: BLE001, S110
                                     pass
 
@@ -397,17 +455,25 @@ class ExecutionEngine:
                                 heartbeat_task.cancel()
 
                         elapsed = time.monotonic() - start_monotonic
+                        full_stdout = stdout_bytes.decode("utf-8", errors="replace")
+                        full_stderr = stderr_bytes.decode("utf-8", errors="replace")
+                        capped_out, capped_err, out_trunc, err_trunc, artifact = _cap_output(
+                            req_id, tool, command_str, full_stdout, full_stderr
+                        )
                         result = ExecutionResult(
                             tool=tool,
                             command=command_str,
-                            stdout=stdout_bytes.decode("utf-8", errors="replace")[:MAX_OUTPUT],
-                            stderr=stderr_bytes.decode("utf-8", errors="replace")[:MAX_OUTPUT],
+                            stdout=capped_out,
+                            stderr=capped_err,
                             exit_code=proc.returncode if proc.returncode is not None else 0,
                             success=(proc.returncode == 0),
                             timed_out=False,
                             duration=round(elapsed, 3),
                             start_time=start_time,
                             end_time=utc_now_iso(),
+                            stdout_truncated=out_trunc,
+                            stderr_truncated=err_trunc,
+                            artifact_path=artifact,
                         )
                         log_execution(result)
                         return result
@@ -458,20 +524,24 @@ class ExecutionEngine:
                             return result
                         elapsed = time.monotonic() - start_monotonic
                         timed_out = exit_code == -1 and "Timed out" in (stderr_str or "")
-                        # Truncate output to MAX_OUTPUT per stream.
-                        stdout_str = (stdout_str or "")[:MAX_OUTPUT]
-                        stderr_str = (stderr_str or "")[:MAX_OUTPUT]
+                        # Cap agent-facing output; full streams go to an artifact.
+                        capped_out, capped_err, out_trunc, err_trunc, artifact = _cap_output(
+                            req_id, tool, command_str, stdout_str or "", stderr_str or ""
+                        )
                         result = ExecutionResult(
                             tool=tool,
                             command=command_str,
-                            stdout=stdout_str,
-                            stderr=stderr_str,
+                            stdout=capped_out,
+                            stderr=capped_err,
                             exit_code=exit_code,
                             success=(exit_code == 0),
                             timed_out=timed_out,
                             duration=round(_duration, 3) if _duration else round(elapsed, 3),
                             start_time=start_time,
                             end_time=utc_now_iso(),
+                            stdout_truncated=out_trunc,
+                            stderr_truncated=err_trunc,
+                            artifact_path=artifact,
                         )
                         log_execution(result)
                         if progress_cb is not None:

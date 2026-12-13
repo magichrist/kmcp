@@ -1511,8 +1511,8 @@ class FindingsQueryTool(BaseTool):
                 "search": {"type": "string", "description": "Free-text search over findings"},
                 "limit": {
                     "type": "integer",
-                    "description": "Max results (default 100, max 1000)",
-                    "default": 100,
+                    "description": "Max results (default 20, max 1000)",
+                    "default": 20,
                 },
                 "offset": {
                     "type": "integer",
@@ -1523,7 +1523,7 @@ class FindingsQueryTool(BaseTool):
         }
 
     def validate(self, arguments: dict[str, Any]) -> None:
-        limit = arguments.get("limit", 100)
+        limit = arguments.get("limit", 20)
         if not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
         offset = arguments.get("offset", 0)
@@ -1551,7 +1551,7 @@ class FindingsQueryTool(BaseTool):
             validation_status=arguments.get("validation_status"),
             tool=arguments.get("tool"),
             asset_id=arguments.get("asset_id"),
-            limit=arguments.get("limit", 100),
+            limit=arguments.get("limit", 20),
             offset=arguments.get("offset", 0),
         )
 
@@ -1565,7 +1565,7 @@ class FindingsQueryTool(BaseTool):
 
         payload = {
             "count": result.get("count", 0),
-            "limit": arguments.get("limit", 100),
+            "limit": arguments.get("limit", 20),
             "offset": arguments.get("offset", 0),
             "findings": findings,
         }
@@ -1769,14 +1769,14 @@ class AssetGraphTool(BaseTool):
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max results (default 100)",
-                    "default": 100,
+                    "description": "Max results (default 20)",
+                    "default": 20,
                 },
             },
         }
 
     def validate(self, arguments: dict[str, Any]) -> None:
-        limit = arguments.get("limit", 100)
+        limit = arguments.get("limit", 20)
         if not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValueError("limit must be between 1 and 1000")
 
@@ -1810,7 +1810,7 @@ class AssetGraphTool(BaseTool):
         if rel_type:
             relationships = [r for r in relationships if r.get("relationship") == rel_type]
 
-        limit = arguments.get("limit", 100)
+        limit = arguments.get("limit", 20)
         assets = assets[:limit]
         relationships = relationships[:limit]
 
@@ -1884,6 +1884,11 @@ class ToolCatalogTool(BaseTool):
                     "type": "string",
                     "description": "Free-text search over tool names and descriptions",
                 },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max catalog entries to return (default 20)",
+                    "default": 20,
+                },
             },
         }
 
@@ -1910,6 +1915,9 @@ class ToolCatalogTool(BaseTool):
         layer = arguments.get("layer")
         mode = arguments.get("mode", "agent")
         search = arguments.get("search", "").lower()
+        limit = arguments.get("limit", 20)
+        if not isinstance(limit, int) or limit < 1 or limit > 100:
+            raise ValueError("limit must be between 1 and 100")
 
         # Expert mode must expose the full registry surface (the kmcp_help
         # catalog), not the static TOOL_LAYERS subset. Agent mode stays compact.
@@ -1970,12 +1978,15 @@ class ToolCatalogTool(BaseTool):
             )
 
         catalog.sort(key=lambda t: (t["layer"], t["name"]))
+        total = len(catalog)
+        catalog = catalog[:limit]
 
         payload = {
             "mode": mode,
             "layer": layer,
             "search": search,
-            "total": len(catalog),
+            "total": total,
+            "returned": len(catalog),
             "tools": catalog,
         }
         result = ExecutionResult(
